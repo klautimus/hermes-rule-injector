@@ -16,6 +16,7 @@ Compound triggers support "operator" field: "and" (default, backward compat) or
 import re
 import os
 import sys
+import json
 import hashlib
 import logging
 from dataclasses import dataclass
@@ -202,6 +203,11 @@ class MatchContext:
     # used to enforce rule.trigger.required_tools. Populated from
     # conversation_history in each hook.
     tools_used_this_session: set = None
+    # Host-reported outcome of the tool call (transform_tool_result only).
+    # Set from the hook kwargs ``status`` / ``error_type`` / ``error_message``.
+    tool_status: str = ""
+    error_type: str = ""
+    error_message: str = ""
 
 
 class CompiledRule:
@@ -342,6 +348,8 @@ class CompiledRule:
             return self._match_tool_name(ctx)
         elif trigger_type == "tool_result_contains":
             return self._match_tool_result(ctx)
+        elif trigger_type == "tool_error":
+            return self._match_tool_error(ctx)
         elif trigger_type == "result_truncated":
             return self._match_result_truncated(ctx)
         elif trigger_type == "empty_result":
@@ -459,6 +467,11 @@ class CompiledRule:
         if not self._tool_names:
             return bool(ctx.tool_name)
         return ctx.tool_name in self._tool_names
+
+    def _match_tool_error(self, ctx) -> bool:
+        # Fires only when the host reports the tool call failed. "ok" or an
+        # empty/unknown status does not match.
+        return ctx.tool_status == "error"
 
     def _match_tool_result(self, ctx) -> bool:
         if self._tool_names and ctx.tool_name not in self._tool_names:
@@ -1036,6 +1049,20 @@ class RuleMatcher:
         )
 
         history = kwargs.get("conversation_history", [])
+        # Defect A: coerce the tool result to text ONCE, at the boundary, so no
+        # matcher ever sees a dict. read_file on a missing file returns a dict
+        # such as {"error": ..., "not_found": true}; slicing it used to raise
+        # TypeError inside the per-rule try and silently skip every rule.
+        raw_result = kwargs.get("result", "")
+        if raw_result is None:
+            result_text = ""
+        elif isinstance(raw_result, str):
+            result_text = raw_result
+        else:
+            try:
+                result_text = json.dumps(raw_result, ensure_ascii=False, default=str)
+            except (TypeError, ValueError):
+                result_text = str(raw_result)
         # Extract recent context BEFORE building ctx so transform rules can
         # use recent_context scope AND exclude_if_recent_context_keywords.
         # (2026-07-31 fix: these were silently dead on this hook — the ctx
@@ -1056,15 +1083,22 @@ class RuleMatcher:
         ctx = MatchContext(
             hook="transform_tool_result",
             tool_name=kwargs.get("tool_name", ""),
-            tool_result=kwargs.get("result", ""),
+            tool_result=result_text,
             tool_args=kwargs.get("args", {}),
             recent_context=recent,
             recent_assistant=_extract_recent_assistant(history),
             is_cron=is_cron,
             tools_used_this_session=self._extract_tools_used(history),
+            # Defect B: host-reported outcome of the tool call.
+            tool_status=kwargs.get("status", "") or "",
+            error_type=kwargs.get("error_type", "") or "",
+            error_message=kwargs.get("error_message", "") or "",
         )
 
-        original = kwargs.get("result", "")
+        original = result_text
+        # The host gets back exactly what it sent when no rule fires; the
+        # text form is used only for matching and for the appended suffix.
+        raw_original = raw_result
         suffixes = []  # (text, priority, rule_id)
         for rule in self._compiled:
             if rule.hook != "transform_tool_result":
@@ -1118,7 +1152,7 @@ class RuleMatcher:
                         used += separator + len(text)
                 if kept:
                     return original + "\n\n---\n" + "\n\n".join(kept)
-        return original
+        return raw_original
 
     def run_pre_verify(self, kwargs) -> dict:
         """Run all pre_verify rules. Returns {"action": "continue", "blocks": [...]} or {}.
