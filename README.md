@@ -26,7 +26,7 @@ Three hooks, three different jobs:
 | `transform_tool_result` | Appended to a tool result | Corrective nudges where the model is already reading: repeated errors, empty results |
 | `pre_verify` | Completion gate | Hard stops: "you have no evidence for that claim", "that's a limitations list, not a delivery" |
 
-Trigger types include `always`, `keyword`, `regex`, `tool_name`, `tool_error`, `path`, `session_scope` and boolean `compound` (and/or/not over any of the above), so a rule can be as narrow as *"only when the user's message mentions a threshold AND the last tool was a file read."*
+Trigger types include `always`, `keyword`, `keyword_flexible`, `regex`, `tool_name`, `tool_error`, `tool_result_contains`, `result_truncated`, `empty_result`, `result_contains_keywords`, `attempt_count`, `post_compaction`, `semantic`, and `compound` (with `and`/`or` operators), so a rule can be as narrow as *"only when the user's message mentions a threshold AND the last tool was a file read."*
 
 ## Install
 
